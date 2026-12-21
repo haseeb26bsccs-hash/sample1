@@ -1,0 +1,62 @@
+name: Build and Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug and Release APKs
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+      - name: Sign Release APK for direct installation
+        run: |
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk release-artifacts/SportsCoachBoard-debug.apk
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_APK="release-artifacts/SportsCoachBoard-release.apk"
+          KEYSTORE="/tmp/ci-release.jks"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android \
+            -keypass android -alias sportscoach -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=SportsCoach Board, O=SportsCoach, C=US"
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/aligned-release.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android \
+            --ks-key-alias sportscoach --key-pass pass:android \
+            --out "$SIGNED_APK" /tmp/aligned-release.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="v1.0.0"
+          fi
+          gh release create "$TAG" \
+            release-artifacts/SportsCoachBoard-release.apk \
+            release-artifacts/SportsCoachBoard-debug.apk \
+            --title "SportsCoach Board $TAG" \
+            --notes "Installable Android APKs for SportsCoach Board (built & verified on CI)." \
+            || gh release upload "$TAG" \
+            release-artifacts/SportsCoachBoard-release.apk \
+            release-artifacts/SportsCoachBoard-debug.apk --clobber
